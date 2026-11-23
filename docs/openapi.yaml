@@ -1,0 +1,307 @@
+openapi: 3.0.3
+info:
+  title: QuotaPulse Event-Driven API Gateway
+  version: 1.0.0
+  description: >
+    Enterprise API Gateway providing atomic Redis Lua sliding-window quota governance,
+    distributed idempotency locking, circuit breaking, deterministic fallback routing,
+    and asynchronous telemetry publishing.
+  contact:
+    name: Muhammad Rafif Widyadhana
+  license:
+    name: MIT
+
+servers:
+  - url: http://localhost:8080
+    description: Local Docker Compose / Dev Gateway
+
+tags:
+  - name: Proxy
+    description: Quota-governed upstream routing endpoints
+  - name: Quotas
+    description: Real-time tenant quota and circuit state inspection
+  - name: Health
+    description: Kubernetes-compatible liveness and readiness probes
+
+paths:
+  /v1/proxy/route:
+    post:
+      tags: [Proxy]
+      summary: Route a capability request through quota governance & circuit breaking
+      operationId: routeProxyRequest
+      parameters:
+        - name: X-Api-Key
+          in: header
+          required: true
+          description: Tenant API key used to resolve routing policy and quota tiers
+          schema:
+            type: string
+            example: sk-astra-sera-dev-001
+        - name: X-Idempotency-Key
+          in: header
+          required: false
+          description: Client-generated key preventing duplicate execution and double quota deduction
+          schema:
+            type: string
+            example: idem-trip-88412
+        - name: X-Request-Id
+          in: header
+          required: false
+          description: End-to-end correlation ID propagated to upstream and MongoDB audit logs
+          schema:
+            type: string
+            example: req-9f1c2e7a-3d12-4c9b-9a01-112233445566
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ProxyRouteRequest'
+      responses:
+        '200':
+          description: Request successfully routed via primary or deterministic fallback provider
+          headers:
+            X-Request-Id:
+              schema:
+                type: string
+            X-Quota-Remaining:
+              schema:
+                type: integer
+            X-Quota-Provider:
+              schema:
+                type: string
+            X-Quota-Fallback:
+              schema:
+                type: string
+                enum: ['true', 'false']
+            X-Idempotent-Replay:
+              schema:
+                type: string
+                enum: ['true', 'false']
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProxyRouteResponse'
+        '401':
+          description: Missing or invalid tenant API key
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '409':
+          description: Concurrent identical request with same X-Idempotency-Key is currently in progress
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '422':
+          description: Request validation failed
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '429':
+          description: All configured quota tiers exhausted for the requested capability
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+            X-RateLimit-Limit:
+              schema:
+                type: integer
+            X-RateLimit-Remaining:
+              schema:
+                type: integer
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '502':
+          description: All upstream providers failed or timed out
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '503':
+          description: Redis unavailable under strict fail-closed policy
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+
+  /v1/quotas/{tenantId}:
+    get:
+      tags: [Quotas]
+      summary: Inspect configured policies and live quota / circuit states for a tenant
+      operationId: getTenantQuotaStatus
+      parameters:
+        - name: tenantId
+          in: path
+          required: true
+          schema:
+            type: string
+            example: astra-sera-fleet
+      responses:
+        '200':
+          description: Tenant quota policy and current provider state
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TenantQuotaSnapshot'
+        '404':
+          description: Tenant not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+
+  /health/live:
+    get:
+      tags: [Health]
+      summary: Liveness probe
+      operationId: getLiveness
+      responses:
+        '200':
+          description: Process is alive
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthStatus'
+
+  /health/ready:
+    get:
+      tags: [Health]
+      summary: Readiness probe checking Redis, PostgreSQL, and Message Broker connectivity
+      operationId: getReadiness
+      responses:
+        '200':
+          description: All critical dependencies are ready
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthStatus'
+        '503':
+          description: One or more critical dependencies are unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthStatus'
+
+components:
+  schemas:
+    ProxyRouteRequest:
+      type: object
+      required: [capability, payload]
+      properties:
+        capability:
+          type: string
+          example: route-matrix
+        costUnits:
+          type: integer
+          minimum: 1
+          maximum: 100
+          default: 1
+        payload:
+          type: object
+          additionalProperties: true
+          example:
+            origin: "-6.2088,106.8456"
+            destination: "-6.9175,107.6191"
+
+    ProxyRouteResponse:
+      type: object
+      required: [correlationId, providerId, fallbackTriggered, remainingQuota, data]
+      properties:
+        correlationId:
+          type: string
+        providerId:
+          type: string
+        tierType:
+          type: string
+          enum: [PAID_PRIMARY, FREE_FALLBACK, SECONDARY]
+        fallbackTriggered:
+          type: boolean
+        degradedMode:
+          type: boolean
+        idempotentReplay:
+          type: boolean
+        remainingQuota:
+          type: integer
+        resetAtMs:
+          type: integer
+        latencyMs:
+          type: integer
+        costUsd:
+          type: number
+        data:
+          type: object
+          additionalProperties: true
+
+    TenantQuotaSnapshot:
+      type: object
+      properties:
+        tenantId:
+          type: string
+        slug:
+          type: string
+        policies:
+          type: array
+          items:
+            type: object
+            properties:
+              capability:
+                type: string
+              failOpenOnRedisError:
+                type: boolean
+              tiers:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    providerId:
+                      type: string
+                    priorityOrder:
+                      type: integer
+                    maxRequests:
+                      type: integer
+                    windowMs:
+                      type: integer
+                    currentUsage:
+                      type: integer
+                    remaining:
+                      type: integer
+                    circuitState:
+                      type: string
+                      enum: [CLOSED, OPEN, HALF_OPEN]
+
+    HealthStatus:
+      type: object
+      required: [status, service, timestamp]
+      properties:
+        status:
+          type: string
+          enum: [ok, degraded, unavailable]
+        service:
+          type: string
+        timestamp:
+          type: string
+          format: date-time
+        dependencies:
+          type: object
+          additionalProperties:
+            type: string
+
+    ProblemDetails:
+      type: object
+      required: [type, title, status, detail]
+      properties:
+        type:
+          type: string
+        title:
+          type: string
+        status:
+          type: integer
+        detail:
+          type: string
+        correlationId:
+          type: string
