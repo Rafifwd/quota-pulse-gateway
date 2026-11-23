@@ -1,0 +1,51 @@
+name: CI Verification Pipeline
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Typecheck, Clean Architecture Boundaries & Concurrency Tests
+    runs-on: ubuntu-latest
+
+    strategy:
+      matrix:
+        node-version: [22.x]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js ${{ matrix.node-version }}
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node-version }}
+          cache: npm
+
+      - name: Install workspace dependencies
+        run: npm ci
+
+      - name: Enforce Clean Architecture domain isolation
+        run: |
+          if grep -rnE "from ['\"](ioredis|pg|amqplib|mongodb|fastify)['\"]" services/*/src/domain services/*/src/application; then
+            echo "ERROR: Clean Architecture violation — domain/application must not import infrastructure drivers."
+            exit 1
+          fi
+
+      - name: Run TypeScript strict typecheck
+        run: npm run typecheck
+
+      - name: Build all services
+        run: npm run build
+
+      - name: Run unit & 100-request parallel concurrency burst tests
+        run: npm test
+
+      - name: Run standalone burst verification CLI
+        run: npm run verify:burst
