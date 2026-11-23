@@ -1,7 +1,7 @@
 FROM node:22-alpine AS builder
 WORKDIR /app
 
-COPY package.json tsconfig.base.json ./
+COPY package.json package-lock.json tsconfig.base.json ./
 COPY services/telemetry-worker/package.json services/telemetry-worker/tsconfig.json ./services/telemetry-worker/
 COPY services/gateway-api/package.json ./services/gateway-api/
 
@@ -14,7 +14,7 @@ FROM node:22-alpine AS runner
 WORKDIR /app
 ENV NODE_ENV=production
 
-COPY package.json ./
+COPY package.json package-lock.json ./
 COPY services/telemetry-worker/package.json ./services/telemetry-worker/
 COPY services/gateway-api/package.json ./services/gateway-api/
 
