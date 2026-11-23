@@ -1,0 +1,26 @@
+{
+  "name": "quota-pulse-gateway",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Event-Driven API Gateway, Redis Quota Governor & Asynchronous Audit Worker",
+  "license": "MIT",
+  "workspaces": [
+    "services/gateway-api",
+    "services/telemetry-worker"
+  ],
+  "scripts": {
+    "build": "npm run build --workspaces",
+    "typecheck": "npm run typecheck --workspaces && npx tsc --noEmit -p tsconfig.scripts.json",
+    "test": "npm run test --workspaces",
+    "verify:burst": "tsx scripts/burst-verify.ts"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.2",
+    "tsx": "^4.19.2",
+    "typescript": "^5.7.2",
+    "vitest": "^2.1.8"
+  },
+  "engines": {
+    "node": ">=22.0.0"
+  }
+}
