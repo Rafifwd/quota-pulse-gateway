@@ -1,0 +1,121 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: quotapulse-postgres
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-quotapulse}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-quotapulse_dev}
+      POSTGRES_DB: ${POSTGRES_DB:-quotapulse}
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./scripts/init-postgres.sql:/docker-entrypoint-initdb.d/01-init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-quotapulse} -d ${POSTGRES_DB:-quotapulse}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    container_name: quotapulse-redis
+    command: redis-server --appendonly yes
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  mongodb:
+    image: mongo:7
+    container_name: quotapulse-mongodb
+    ports:
+      - "27017:27017"
+    volumes:
+      - mongo_data:/data/db
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  rabbitmq:
+    image: rabbitmq:3.13-management-alpine
+    container_name: quotapulse-rabbitmq
+    environment:
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_USER:-quotapulse}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASS:-quotapulse_dev}
+    ports:
+      - "5672:5672"
+      - "15672:15672"
+    volumes:
+      - rabbitmq_data:/var/lib/rabbitmq
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  gateway-api:
+    build:
+      context: .
+      dockerfile: services/gateway-api/Dockerfile
+    container_name: quotapulse-gateway-api
+    environment:
+      NODE_ENV: production
+      GATEWAY_PORT: 8080
+      POSTGRES_URL: postgresql://quotapulse:quotapulse_dev@postgres:5432/quotapulse
+      REDIS_URL: redis://redis:6379
+      BROKER_DRIVER: rabbitmq
+      RABBITMQ_URL: amqp://quotapulse:quotapulse_dev@rabbitmq:5672
+      RABBITMQ_EXCHANGE: quotapulse.events
+      CIRCUIT_FAILURE_THRESHOLD: 5
+      CIRCUIT_COOLDOWN_MS: 15000
+      IDEMPOTENCY_TTL_MS: 60000
+    ports:
+      - "8080:8080"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+
+  telemetry-worker:
+    build:
+      context: .
+      dockerfile: services/telemetry-worker/Dockerfile
+    container_name: quotapulse-telemetry-worker
+    environment:
+      NODE_ENV: production
+      WORKER_HEALTH_PORT: 8081
+      MONGO_URL: mongodb://mongodb:27017
+      MONGO_DB_NAME: quotapulse_audit
+      BROKER_DRIVER: rabbitmq
+      RABBITMQ_URL: amqp://quotapulse:quotapulse_dev@rabbitmq:5672
+      RABBITMQ_EXCHANGE: quotapulse.events
+      RABBITMQ_QUEUE: telemetry.audit.queue
+      RABBITMQ_DLX: quotapulse.dlx
+      RABBITMQ_DLQ: telemetry.audit.dlq
+      WORKER_MAX_RETRIES: 3
+      WORKER_BASE_BACKOFF_MS: 250
+      EVENT_TTL_DAYS: 30
+    ports:
+      - "8081:8081"
+    depends_on:
+      mongodb:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+
+volumes:
+  postgres_data:
+  redis_data:
+  mongo_data:
+  rabbitmq_data:
